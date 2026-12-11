@@ -242,6 +242,17 @@ static inline size_t hashmap_mask(const hashmap *hm) {
     If found, sets *found_idx to the slot index and returns true.
     If not found, sets *insert_idx to the slot where the key may be inserted
     (first tombstone if any, otherwise first empty slot) and returns false.
+
+    Contiguous block of memory containing individual "buckets" to make up the 
+    hash map. Hash function on key gives us head of bucket and we loop through
+    that to find what we need.
+
+    Hash key -> Loop throug bucket -> Inspect states -> Handle behavior based off state
+
+    Code that consumes this function will use:
+    - found_idx to refer to the found object
+    - insert_idx to insert into the index of the hashmap if the hashmap isnt empty
+    and the consuming code wants to add it to the map
 */
 static inline bool hashmap_find_slot(
     const hashmap *hm,
