@@ -311,7 +311,20 @@ static inline bool hashmap_find_slot(
 
 /*
     Rebuild the hashmap with a new capacity.
-    Returns 0 on success, -1 on invalid input or allocation failure.
+    
+    Creates the bones of a new hashmap with things like the new capacity based off
+    new_capacity and the new keys_bytes and vals_bytes which are scaled with the
+    new capacity.
+
+    Creates a new temp stack allocated hashmap which we will build and assign the
+    values of to the main hashmap passed in via the function arguments.
+
+    Linearly scans the entire array structure under the hashmap cell by cell looking
+    for occupied cells and remaps them to the new array structure that was attached
+    to the existing hashmap.
+
+    Frees the old array structure attached to the hashmap and returns a status code.
+
 */
 static inline int hashmap_rehash(hashmap *hm, size_t new_capacity) {
     if (hm == NULL) {
@@ -336,19 +349,19 @@ static inline int hashmap_rehash(hashmap *hm, size_t new_capacity) {
         return -1;
     }
 
-    if (cap < hm->len) {
+    if (cap < hm->len) {    // Checks to see if the new cap is less than the amount of stored data in the DS
         return -1;
     }
 
     size_t keys_bytes = 0;
-    int keys_mul_result = hash_multiply(cap, hm->key_size, &keys_bytes);
-    if (keys_mul_result != 0) {
+    int keys_mul_status = hash_multiply(cap, hm->key_size, &keys_bytes);
+    if (keys_mul_status != 0) {
         return -1;
     }
 
     size_t vals_bytes = 0;
-    int vals_mul_result = hash_multiply(cap, hm->val_size, &vals_bytes);
-    if (vals_mul_result != 0) {
+    int vals_mul_status = hash_multiply(cap, hm->val_size, &vals_bytes);
+    if (vals_mul_status != 0) {
         return -1;
     }
 
@@ -434,7 +447,8 @@ static inline int hashmap_rehash(hashmap *hm, size_t new_capacity) {
 /*
     Ensure there is room for at least one more insertion without exceeding
     a 70% load factor. Rehashes if needed.
-    Returns 0 on success, -1 on failure.
+
+    If all is good it just returns 0.
 */
 static inline int hashmap_reserve(hashmap *hm, size_t min_count) {
     if (hm == NULL) {
@@ -451,24 +465,25 @@ static inline int hashmap_reserve(hashmap *hm, size_t min_count) {
         return -1;
     }
 
-    needed_cap = (needed_cap * 10) / 7;
+    needed_cap = (needed_cap * 10) / 7;     // 70% capacity threshold to permit scaling 
     needed_cap = needed_cap + 1;
 
     if (needed_cap <= hm->cap) {
-        if (hm->tombstones > hm->cap / 4) {
+        if (hm->tombstones > hm->cap / 4) {     // tombstone cleanup threshhold of if tombstones reach 25%+
             return hashmap_rehash(hm, hm->cap);
         }
 
         return 0;
     }
-
+    
+    // Rehashes if, because of the previous conditional, the needed capacity is past the
+    // 70% threshold set. Like a conditional we dont need to explicitly write out.
     return hashmap_rehash(hm, needed_cap);
 }
 
 /*
     Insert or update a key/value pair.
     If the key already exists, its value is replaced.
-    Returns 0 on success, -1 on invalid input or allocation failure.
 */
 static inline int hashmap_put(hashmap *hm, const void *key, const void *val) {
     if (hm == NULL) {
@@ -487,6 +502,7 @@ static inline int hashmap_put(hashmap *hm, const void *key, const void *val) {
         return -1;
     }
 
+    // Could do nothing if insert wouldnt require the reserved new length
     int reserve_result = hashmap_reserve(hm, hm->len + 1);
     if (reserve_result != 0) {
         return -1;
@@ -496,29 +512,38 @@ static inline int hashmap_put(hashmap *hm, const void *key, const void *val) {
     size_t insert_idx = 0;
     bool found = hashmap_find_slot(hm, key, &found_idx, &insert_idx);
 
+    // Once the value is found via its key, it updates the found value at the found_idx
+    // We skip a lot of trouble if its found
+    // Basically an UPDATE operation and not an insert we have to sanity check
     if (found) {
         unsigned char *dest_val = hashmap_val_at(hm, found_idx);
         memcpy(dest_val, val, hm->val_size);
         return 0;
     }
 
+    // We are at the very end of the array, insert will overflow
+    // Also covers the sentinel case of if the element isnt found in the set.
     if (insert_idx >= hm->cap) {
         return -1;
     }
-
+    
+    // if the next place we can insert into is a TOMBSTONE then we decrement the
+    // tombstone count and we will reclassify it to OCCUPIED and use that
     if (hm->states[insert_idx] == HASHMAP_SLOT_TOMBSTONE) {
         if (hm->tombstones > 0) {
             hm->tombstones = hm->tombstones - 1;
         }
     }
-
+    
+    // Gets the dest val and key for the insert_idx which we will overwrite
     unsigned char *dest_key = hashmap_key_at(hm, insert_idx);
     unsigned char *dest_val = hashmap_val_at(hm, insert_idx);
 
+    // Takes the key val and writes them to the index location of dest_key and dest_val 
     memcpy(dest_key, key, hm->key_size);
     memcpy(dest_val, val, hm->val_size);
-    hm->states[insert_idx] = HASHMAP_SLOT_OCCUPIED;
-    hm->len = hm->len + 1;
+    hm->states[insert_idx] = HASHMAP_SLOT_OCCUPIED;     // marks the new state of the insert as OCCUPIED
+    hm->len = hm->len + 1;                              // Increases the length by 1 to account for the insert
 
     return 0;
 }
@@ -526,7 +551,6 @@ static inline int hashmap_put(hashmap *hm, const void *key, const void *val) {
 /*
     Retrieve the value for a key.
     If out is not NULL and the key is found, the value is copied into out.
-    Returns 0 if found, -1 if not found or invalid input.
 */
 static inline int hashmap_get(const hashmap *hm, const void *key, void *out) {
     if (hm == NULL) {
@@ -548,6 +572,7 @@ static inline int hashmap_get(const hashmap *hm, const void *key, void *out) {
         return -1;
     }
 
+    // If out (where we are saving the value to) isnt NULL, we memcpy the found value to it
     if (out != NULL) {
         const unsigned char *src_val = hashmap_val_at(hm, found_idx);
         memcpy(out, src_val, hm->val_size);
@@ -558,6 +583,9 @@ static inline int hashmap_get(const hashmap *hm, const void *key, void *out) {
 
 /*
     Check whether a key exists in the hashmap.
+    
+    If we pass NULL to out we can use hashmap_get as a simple FIND and not GET
+    We wont save any value to anything just search.
 */
 static inline bool hashmap_contains(const hashmap *hm, const void *key) {
     int get_result = hashmap_get(hm, key, NULL);
@@ -571,7 +599,11 @@ static inline bool hashmap_contains(const hashmap *hm, const void *key) {
 /*
     Remove a key from the hashmap.
     If out is not NULL and the key is found, the value is copied into out.
-    Returns 0 if removed, -1 if not found or invalid input.
+    Lets you receive the value being removed.
+
+    If out is NULL then we simply set the state to TOMBSTONE at that index and
+    move on. The value itself isnt destroyed. Kinda like how a quick format on a
+    hard drive works where the bits arent zeroed out.
 */
 static inline int hashmap_remove(hashmap *hm, const void *key, void *out) {
     if (hm == NULL) {
@@ -593,11 +625,12 @@ static inline int hashmap_remove(hashmap *hm, const void *key, void *out) {
         return -1;
     }
 
+    // If out isnt NULL the value is copied copied, the states are managed,
+    // and the length is adjusted
     if (out != NULL) {
         const unsigned char *src_val = hashmap_val_at(hm, found_idx);
         memcpy(out, src_val, hm->val_size);
     }
-
     hm->states[found_idx] = HASHMAP_SLOT_TOMBSTONE;
     if (hm->len > 0) {
         hm->len = hm->len - 1;
